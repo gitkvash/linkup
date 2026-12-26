@@ -2,10 +2,12 @@ package ge.kcamp.linkup.identity;
 
 import ge.kcamp.linkup.AbstractIntegrationTest;
 import ge.kcamp.linkup.DatabaseRole;
+import ge.kcamp.linkup.identity.security.AppleAuthClient;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
 
 import java.util.List;
 import java.util.UUID;
@@ -14,6 +16,9 @@ import java.util.function.Supplier;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 /**
  * Account deletion against the real schema and the real roles: that V33's function runs
@@ -29,6 +34,10 @@ class AccountDeletionIT extends AbstractIntegrationTest {
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
+
+    /** Mocked so the test sees what would be revoked, without calling Apple. */
+    @MockitoBean
+    private AppleAuthClient appleAuthClient;
 
     @Test
     void deletesTheAccountAndEverythingThatBelongsToIt() {
@@ -91,6 +100,34 @@ class AccountDeletionIT extends AbstractIntegrationTest {
                 bobsPlanForHisGroup, bobsGroup)).isOne();
     }
 
+    /**
+     * The App Store requires that deleting an account revokes its Sign in with Apple token
+     * (V45). Read as the app role, before the cascade removes it.
+     */
+    @Test
+    void anAppleAccountsTokenIsRevokedOnceTheAccountIsGone() {
+        UUID alice = newUser();
+        system(() -> jdbcTemplate.update(
+                "INSERT INTO apple_refresh_tokens (user_id, refresh_token, updated_at) VALUES (?, ?, now())",
+                alice, "apple-refresh-" + alice));
+
+        actAs(alice);
+        assertThat(accountDeletionService.deleteOwnAccount(alice)).isTrue();
+
+        verify(appleAuthClient).revoke("apple-refresh-" + alice);
+        assertThat(count("SELECT count(*) FROM apple_refresh_tokens WHERE user_id = ?", alice)).isZero();
+    }
+
+    @Test
+    void anAccountWithoutAppleRevokesNothing() {
+        UUID alice = newUser();
+
+        actAs(alice);
+        assertThat(accountDeletionService.deleteOwnAccount(alice)).isTrue();
+
+        verify(appleAuthClient, never()).revoke(any());
+    }
+
     @Test
     void aSecondDeleteFindsNothingToDelete() {
         UUID alice = newUser();
@@ -118,8 +155,8 @@ class AccountDeletionIT extends AbstractIntegrationTest {
      * deletion of an account with a row in it fail on the foreign key - which is the point
      * of leaving the keys NO ACTION, but only if someone finds out before a user does.
      * Add the table to {@code app_delete_current_account()}, then here. (refresh_tokens,
-     * password_reset_codes and time_proposals are the exception: ON DELETE CASCADE, V28, V37 and
-     * V39, so the delete needs no statement for them.)
+     * password_reset_codes, time_proposals and apple_refresh_tokens are the exception: ON DELETE
+     * CASCADE, V28, V37, V39 and V45, so the delete needs no statement for them.)
      */
     @Test
     void everyTableThatReferencesUsersIsOneTheDeleteKnowsAbout() {
@@ -131,7 +168,7 @@ class AccountDeletionIT extends AbstractIntegrationTest {
                 """, String.class));
 
         assertThat(referencing).containsExactlyInAnyOrder(
-                "activities", "device_tokens", "friendships", "group_members", "groups",
+                "activities", "apple_refresh_tokens", "device_tokens", "friendships", "group_members", "groups",
                 "notifications", "participants", "password_reset_codes", "refresh_tokens",
                 "time_proposals");
     }

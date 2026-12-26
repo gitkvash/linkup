@@ -9,6 +9,8 @@ import ge.kcamp.linkup.identity.exception.DuplicateUsernameException;
 import ge.kcamp.linkup.identity.exception.SessionExpiredException;
 import ge.kcamp.linkup.identity.repository.RefreshTokenRepository;
 import ge.kcamp.linkup.identity.repository.UserRepository;
+import ge.kcamp.linkup.identity.security.AppleAuthClient;
+import ge.kcamp.linkup.identity.security.AppleTokenVerifier;
 import ge.kcamp.linkup.identity.security.GoogleTokenVerifier;
 import ge.kcamp.linkup.identity.security.JwtUtil;
 import ge.kcamp.linkup.identity.security.LoginAttemptLimiter;
@@ -32,9 +34,9 @@ import java.util.UUID;
 /**
  * Sign-up, sign-in and sessions.
  * <p>
- * {@link #register}, {@link #login} and {@link #loginWithGoogle} are not
- * {@code @Transactional}: each does its slow part - a BCrypt hash or comparison (~100 ms of
- * CPU), or a call out to Google - before opening the short transaction that writes the
+ * {@link #register}, {@link #login}, {@link #loginWithGoogle} and {@link #loginWithApple} are
+ * not {@code @Transactional}: each does its slow part - a BCrypt hash or comparison (~100 ms
+ * of CPU), or a call out to Google or Apple - before opening the short transaction that writes the
  * account and session, through {@link #transactions}. Annotated, the whole method held a
  * pooled connection (the app pool is small) for work that touches no database, so a burst of
  * sign-ins queued every other request behind it.
@@ -71,6 +73,8 @@ public class IdentityService {
     private final PasswordEncoder passwordEncoder;
     private final JwtUtil jwtUtil;
     private final GoogleTokenVerifier googleTokenVerifier;
+    private final AppleTokenVerifier appleTokenVerifier;
+    private final AppleAuthClient appleAuthClient;
     private final LoginAttemptLimiter loginAttemptLimiter;
     private final TransactionTemplate transactions;
     private final SecureRandom random = new SecureRandom();
@@ -93,6 +97,8 @@ public class IdentityService {
             PasswordEncoder passwordEncoder,
             JwtUtil jwtUtil,
             GoogleTokenVerifier googleTokenVerifier,
+            AppleTokenVerifier appleTokenVerifier,
+            AppleAuthClient appleAuthClient,
             LoginAttemptLimiter loginAttemptLimiter,
             PlatformTransactionManager transactionManager) {
         this.userRepository = userRepository;
@@ -100,6 +106,8 @@ public class IdentityService {
         this.passwordEncoder = passwordEncoder;
         this.jwtUtil = jwtUtil;
         this.googleTokenVerifier = googleTokenVerifier;
+        this.appleTokenVerifier = appleTokenVerifier;
+        this.appleAuthClient = appleAuthClient;
         this.loginAttemptLimiter = loginAttemptLimiter;
         this.transactions = new TransactionTemplate(transactionManager);
         this.dummyPasswordHash = passwordEncoder.encode(UUID.randomUUID().toString());
@@ -210,6 +218,42 @@ public class IdentityService {
     }
 
     /**
+     * Sign in with Apple, the same shape as {@link #loginWithGoogle}: the same 428 for an
+     * account that would be created without agreement, and the same one-time
+     * {@code newAccount} flag.
+     * <p>
+     * Both network calls - Apple's signing keys and the code exchange - happen before the
+     * transaction opens. The code is traded on every sign-in, not only the first, so an
+     * account made while revocation was not yet configured gets a token the next time.
+     *
+     * @param authorizationCode traded for the refresh token that account deletion revokes;
+     *        may be null, which only means there will be nothing to revoke
+     * @param displayName Apple hands the app the person's name once, on the very first
+     *        authorisation and never in the token. Used only when the account is created,
+     *        so the person is not asked for a name Apple already gave us.
+     */
+    public AuthResponse loginWithApple(
+            String identityToken, String rawNonce, String authorizationCode,
+            String termsVersion, String displayName) {
+        AppleTokenVerifier.Result verified = appleTokenVerifier.verify(identityToken, rawNonce);
+        if (userRepository.findByAppleId(verified.subject()).isEmpty()) {
+            // Before the code is traded, not only in the transaction below: a code works
+            // once, and after a 428 the app retries with the same one.
+            LegalDocuments.requireCurrent(termsVersion);
+        }
+        Optional<String> appleRefreshToken = appleAuthClient.exchangeCode(authorizationCode);
+        return transactions.execute(status -> {
+            Optional<User> existing = userRepository.findByAppleId(verified.subject());
+            if (existing.isEmpty()) {
+                LegalDocuments.requireCurrent(termsVersion);
+            }
+            User user = existing.orElseGet(() -> createAppleUser(verified, termsVersion, displayName));
+            appleRefreshToken.ifPresent(token -> userRepository.saveAppleRefreshToken(user.getId(), token));
+            return issueToken(user, existing.isEmpty());
+        });
+    }
+
+    /**
      * Trades a refresh token for a new access token and a new refresh token, and retires
      * the one presented. The account is re-read rather than trusted from the token, so a
      * deleted account can't keep minting sessions, and the new access token carries the
@@ -308,8 +352,20 @@ public class IdentityService {
         return userRepository.saveAndFlush(user);
     }
 
+    private User createAppleUser(AppleTokenVerifier.Result verified, String termsVersion, String displayName) {
+        User user = new User();
+        recordAgreement(user, termsVersion);
+        user.setAppleId(verified.subject());
+        user.setUsername(generateUniqueUsername());
+        if (displayName != null && !displayName.isBlank()) {
+            user.setDisplayName(displayName.strip());
+        }
+        // No password and no email - see V45.
+        return userRepository.saveAndFlush(user);
+    }
+
     /**
-     * A placeholder username for a Google account: "user" plus a random suffix, retried
+     * A placeholder username for a Google or Apple account: "user" plus a random suffix, retried
      * until unique - the same guarantee {@link #register} gets from the caller having
      * already picked an available name.
      * <p>

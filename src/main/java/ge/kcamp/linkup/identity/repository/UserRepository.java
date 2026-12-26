@@ -3,6 +3,7 @@ package ge.kcamp.linkup.identity.repository;
 import ge.kcamp.linkup.identity.entity.User;
 import org.springframework.data.domain.Limit;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -29,6 +30,25 @@ public interface UserRepository extends JpaRepository<User, UUID> {
     boolean existsByUsernameIgnoringCase(@Param("username") String username);
 
     Optional<User> findByGoogleId(String googleId);
+
+    Optional<User> findByAppleId(String appleId);
+
+    /**
+     * Keeps the latest refresh token Apple issued for this account (V45), for revoking on
+     * deletion. Written at sign-in, before there is a caller to stamp, which is why it lives
+     * in a table without RLS rather than on the users row.
+     */
+    @Modifying
+    @Query(value = """
+            INSERT INTO apple_refresh_tokens (user_id, refresh_token, updated_at)
+            VALUES (:userId, :refreshToken, now())
+            ON CONFLICT (user_id) DO UPDATE
+                SET refresh_token = EXCLUDED.refresh_token, updated_at = EXCLUDED.updated_at
+            """, nativeQuery = true)
+    void saveAppleRefreshToken(@Param("userId") UUID userId, @Param("refreshToken") String refreshToken);
+
+    @Query(value = "SELECT refresh_token FROM apple_refresh_tokens WHERE user_id = :userId", nativeQuery = true)
+    Optional<String> findAppleRefreshToken(@Param("userId") UUID userId);
 
     /** {@code email} must already be normalised (trimmed, lowercase): V37 stores it that way. */
     Optional<User> findByEmail(String email);

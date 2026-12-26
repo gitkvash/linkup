@@ -44,6 +44,7 @@ public class RateLimitFilter extends OncePerRequestFilter {
             post("/api/v1/auth/login"),
             post("/api/v1/auth/register"),
             post("/api/v1/auth/google"),
+            post("/api/v1/auth/apple"),
             post("/api/v1/auth/refresh"),
             post("/api/v1/auth/logout"),
             // Each one costs a BCrypt, and the first sends an email: they are the endpoints

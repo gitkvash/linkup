@@ -2,6 +2,7 @@ package ge.kcamp.linkup.identity.controller;
 
 import ge.kcamp.linkup.identity.IdentityService;
 import ge.kcamp.linkup.identity.PasswordResetService;
+import ge.kcamp.linkup.identity.dto.AppleLoginRequest;
 import ge.kcamp.linkup.identity.dto.AuthResponse;
 import ge.kcamp.linkup.identity.dto.ForgotPasswordRequest;
 import ge.kcamp.linkup.identity.dto.GoogleLoginRequest;
@@ -43,6 +44,15 @@ public class AuthController {
     @PostMapping("/google")
     public ResponseEntity<AuthResponse> loginWithGoogle(@Valid @RequestBody GoogleLoginRequest request) {
         AuthResponse response = identityService.loginWithGoogle(request.idToken(), request.termsVersion());
+        return ResponseEntity.ok(response);
+    }
+
+    /** Sign in with Apple, offered by the iOS app next to Google (App Review guideline 4.8). */
+    @PostMapping("/apple")
+    public ResponseEntity<AuthResponse> loginWithApple(@Valid @RequestBody AppleLoginRequest request) {
+        AuthResponse response = identityService.loginWithApple(
+                request.identityToken(), request.nonce(), request.authorizationCode(),
+                request.termsVersion(), request.displayName());
         return ResponseEntity.ok(response);
     }
 

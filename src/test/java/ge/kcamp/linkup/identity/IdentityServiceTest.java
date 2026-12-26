@@ -9,6 +9,9 @@ import ge.kcamp.linkup.identity.exception.SessionExpiredException;
 import ge.kcamp.linkup.identity.exception.TermsNotAcceptedException;
 import ge.kcamp.linkup.identity.repository.RefreshTokenRepository;
 import ge.kcamp.linkup.identity.repository.UserRepository;
+import ge.kcamp.linkup.identity.exception.AppleAuthenticationFailedException;
+import ge.kcamp.linkup.identity.security.AppleAuthClient;
+import ge.kcamp.linkup.identity.security.AppleTokenVerifier;
 import ge.kcamp.linkup.identity.security.GoogleTokenVerifier;
 import ge.kcamp.linkup.identity.security.JwtUtil;
 import ge.kcamp.linkup.identity.security.LoginAttemptLimiter;
@@ -56,6 +59,8 @@ class IdentityServiceTest {
     private final UserRepository users = mock(UserRepository.class);
     private final RefreshTokenRepository refreshTokens = mock(RefreshTokenRepository.class);
     private final GoogleTokenVerifier google = mock(GoogleTokenVerifier.class);
+    private final AppleTokenVerifier apple = mock(AppleTokenVerifier.class);
+    private final AppleAuthClient appleClient = mock(AppleAuthClient.class);
     private final JwtUtil jwtUtil = new JwtUtil(SECRET, 900_000L, 180 * DAY, new MockEnvironment());
     private final CountingEncoder encoder = new CountingEncoder();
 
@@ -74,8 +79,8 @@ class IdentityServiceTest {
     }
 
     private IdentityService newService(LoginAttemptLimiter limiter) {
-        return new IdentityService(users, refreshTokens, encoder, jwtUtil, google, limiter,
-                mock(PlatformTransactionManager.class));
+        return new IdentityService(users, refreshTokens, encoder, jwtUtil, google, apple, appleClient,
+                limiter, mock(PlatformTransactionManager.class));
     }
 
     // --- refresh -------------------------------------------------------------------
@@ -340,6 +345,93 @@ class IdentityServiceTest {
 
         assertThat(response.newAccount()).isFalse();
         verify(users, never()).saveAndFlush(any(User.class));
+    }
+
+    // --- Apple ---------------------------------------------------------------------
+
+    @Test
+    void appleSignInCreatesAnAccountWithTheNameAppleSharedAndKeepsTheTokenToRevoke() {
+        stubNewAppleAccount();
+        when(appleClient.exchangeCode("auth-code")).thenReturn(Optional.of("apple-refresh"));
+
+        AuthResponse response = service.loginWithApple(
+                "identity-token", "nonce", "auth-code", LegalDocuments.CURRENT_VERSION, "  Nino  ");
+
+        assertThat(response.newAccount()).isTrue();
+        assertThat(response.username()).matches("user[a-z0-9]{8}");
+        ArgumentCaptor<User> saved = ArgumentCaptor.forClass(User.class);
+        verify(users).saveAndFlush(saved.capture());
+        assertThat(saved.getValue().getAppleId()).isEqualTo("apple-sub");
+        assertThat(saved.getValue().getDisplayName()).isEqualTo("Nino");
+        assertThat(saved.getValue().getEmail()).isNull();
+        assertThat(saved.getValue().getPasswordHash()).isNull();
+        assertThat(saved.getValue().getTermsVersion()).isEqualTo(LegalDocuments.CURRENT_VERSION);
+        verify(users).saveAppleRefreshToken(saved.getValue().getId(), "apple-refresh");
+    }
+
+    @Test
+    void appleSignInThatWouldCreateAnAccountNeedsTheCurrentTerms() {
+        when(apple.verify("identity-token", "nonce")).thenReturn(new AppleTokenVerifier.Result("apple-sub"));
+        when(users.findByAppleId("apple-sub")).thenReturn(Optional.empty());
+        when(appleClient.exchangeCode(any())).thenReturn(Optional.of("apple-refresh"));
+
+        assertThatThrownBy(() -> service.loginWithApple("identity-token", "nonce", "auth-code", null, null))
+                .isInstanceOf(TermsNotAcceptedException.class);
+        verify(users, never()).saveAndFlush(any(User.class));
+        verify(users, never()).saveAppleRefreshToken(any(), any());
+        // The single-use code is kept for the retry that follows the person agreeing.
+        verify(appleClient, never()).exchangeCode(any());
+    }
+
+    @Test
+    void anExistingAppleAccountSignsInAndItsTokenIsReplaced() {
+        User existing = new User();
+        existing.setId(UUID.randomUUID());
+        existing.setUsername("old-timer");
+        existing.setAppleId("apple-sub");
+        when(apple.verify("identity-token", "nonce")).thenReturn(new AppleTokenVerifier.Result("apple-sub"));
+        when(users.findByAppleId("apple-sub")).thenReturn(Optional.of(existing));
+        when(appleClient.exchangeCode("auth-code")).thenReturn(Optional.of("newer-refresh"));
+
+        AuthResponse response = service.loginWithApple("identity-token", "nonce", "auth-code", null, "Ignored");
+
+        assertThat(response.newAccount()).isFalse();
+        assertThat(existing.getDisplayName()).isNull();
+        verify(users, never()).saveAndFlush(any(User.class));
+        verify(users).saveAppleRefreshToken(existing.getId(), "newer-refresh");
+    }
+
+    @Test
+    void appleSignInStillWorksWhenTheCodeCannotBeTraded() {
+        stubNewAppleAccount();
+        when(appleClient.exchangeCode(any())).thenReturn(Optional.empty());
+
+        AuthResponse response = service.loginWithApple(
+                "identity-token", "nonce", null, LegalDocuments.CURRENT_VERSION, null);
+
+        assertThat(response.newAccount()).isTrue();
+        verify(users, never()).saveAppleRefreshToken(any(), any());
+    }
+
+    @Test
+    void aRefusedAppleTokenTouchesNothing() {
+        when(apple.verify("forged", "nonce")).thenThrow(new AppleAuthenticationFailedException());
+
+        assertThatThrownBy(() -> service.loginWithApple("forged", "nonce", "auth-code", null, null))
+                .isInstanceOf(AppleAuthenticationFailedException.class);
+        verifyNoInteractions(appleClient);
+        verify(users, never()).findByAppleId(anyString());
+    }
+
+    private void stubNewAppleAccount() {
+        when(apple.verify("identity-token", "nonce")).thenReturn(new AppleTokenVerifier.Result("apple-sub"));
+        when(users.findByAppleId("apple-sub")).thenReturn(Optional.empty());
+        when(users.existsByUsernameIgnoringCase(anyString())).thenReturn(false);
+        when(users.saveAndFlush(any(User.class))).thenAnswer(invocation -> {
+            User created = invocation.getArgument(0);
+            created.setId(UUID.randomUUID());
+            return created;
+        });
     }
 
     // --- Terms and Privacy Policy ----------------------------------------------------

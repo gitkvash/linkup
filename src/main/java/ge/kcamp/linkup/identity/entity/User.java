@@ -37,6 +37,10 @@ public class User {
     @Column(name = "google_id", unique = true)
     private String googleId;
 
+    /** The Sign in with Apple subject (V45). Like {@link #googleId}, stands in for a password. */
+    @Column(name = "apple_id", unique = true)
+    private String appleId;
+
     /**
      * Where a password-reset code goes, stored lowercase (V37). Null for every account that
      * never gave one. Never part of {@code UserSummary}: it is private to its owner.

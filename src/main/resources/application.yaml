@@ -158,6 +158,17 @@ linkup:
       # externalized. This is the audience GoogleTokenVerifier checks ID tokens
       # against, and must match the serverClientId the Flutter client signs in with.
       client-id: ${LINKUP_GOOGLE_CLIENT_ID:}
+    apple:
+      # Sign in with Apple (POST /auth/apple). client-id is the iOS bundle id, the audience
+      # AppleTokenVerifier checks identity tokens against - public, so it has a default.
+      # The other three sign the client secret for Apple's token and revoke endpoints
+      # (AppleAuthClient), which account deletion needs. They come from the Apple Developer
+      # account: team-id from Membership, key-id and the .p8 contents from Keys (a key with
+      # Sign in with Apple enabled). Unset, sign-in still works but nothing is revoked.
+      client-id: ${LINKUP_APPLE_CLIENT_ID:ge.kcamp.linkupApp}
+      team-id: ${LINKUP_APPLE_TEAM_ID:}
+      key-id: ${LINKUP_APPLE_KEY_ID:}
+      private-key: ${LINKUP_APPLE_PRIVATE_KEY:}
   feed:
     ttl-days: ${LINKUP_FEED_TTL_DAYS:30}
     max-timeline-size: ${LINKUP_FEED_MAX_TIMELINE_SIZE:500}
