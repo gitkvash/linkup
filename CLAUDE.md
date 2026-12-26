@@ -26,8 +26,9 @@ On this machine:
 - `JAVA_HOME` is unset and the pom needs Java 25. Prefix commands with
   `JAVA_HOME=/c/Users/giorg/.jdks/openjdk-25.0.1`; the Java 21 JDKs fail the build.
 - Checkstyle prints hundreds of non-failing `[ERROR]` lines. Add `-Dcheckstyle.skip`.
-- Testcontainers can't reach Docker 29 by default. Pin the API version (verified 2026-10-13):
-  `DOCKER_API_VERSION=1.44 ./mvnw -Dcheckstyle.skip -Dsurefire.excluded.groups= -Dapi.version=1.44 test -Dtest=ActivityMapRepositoryIT`.
+- Testcontainers can't reach Docker 29 by default, so `pom.xml` pins `docker.api.version` for the
+  test JVMs. One container test:
+  `./mvnw -Dcheckstyle.skip -Dsurefire.excluded.groups= test -Dtest=ActivityMapRepositoryIT`.
   Docker Desktop is often not running. Ask the user to start it rather than planning on it.
 
 This directory is a git repo, and pushing `main` deploys (CI, then `deploy-oracle.yml`). Commit

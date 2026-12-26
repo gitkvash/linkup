@@ -26,6 +26,10 @@
 		     postgresql) as of this writing - pin to the latest version confirmed to
 		     resolve. -->
 		<testcontainers.version>1.21.3</testcontainers.version>
+		<!-- Testcontainers 1.x opens with Docker API 1.32, which Docker 29 refuses (its minimum
+		     is 1.40), so container tests fail with "Could not find a valid Docker environment".
+		     Passed to the test JVMs below as api.version, which docker-java reads. -->
+		<docker.api.version>1.44</docker.api.version>
 		<!-- Cleared in CI (which has Docker) to include the container-backed tests. -->
 		<surefire.excluded.groups>container</surefire.excluded.groups>
 	</properties>
@@ -260,11 +264,19 @@
 					     Docker daemon instead of aborting the phase. Run them with
 					     -Dsurefire.excluded.groups= (CI does exactly that). -->
 					<excludedGroups>${surefire.excluded.groups}</excludedGroups>
+					<systemPropertyVariables>
+						<api.version>${docker.api.version}</api.version>
+					</systemPropertyVariables>
 				</configuration>
 			</plugin>
 			<plugin>
 				<groupId>org.apache.maven.plugins</groupId>
 				<artifactId>maven-failsafe-plugin</artifactId>
+				<configuration>
+					<systemPropertyVariables>
+						<api.version>${docker.api.version}</api.version>
+					</systemPropertyVariables>
+				</configuration>
 				<executions>
 					<execution>
 						<goals>
