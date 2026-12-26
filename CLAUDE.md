@@ -21,6 +21,19 @@ docker-compose up -d                    # Postgres+PostGIS on 5433, Redis on 637
 `ActivityMapRepositoryIT`). `mvn test` excludes them via `surefire.excluded.groups` in
 `pom.xml`. CI (`.github/workflows/ci.yml`) clears that property.
 
+On this machine:
+
+- `JAVA_HOME` is unset and the pom needs Java 25. Prefix commands with
+  `JAVA_HOME=/c/Users/giorg/.jdks/openjdk-25.0.1`; the Java 21 JDKs fail the build.
+- Checkstyle prints hundreds of non-failing `[ERROR]` lines. Add `-Dcheckstyle.skip`.
+- Testcontainers can't reach Docker 29 by default. Pin the API version (verified 2026-10-13):
+  `DOCKER_API_VERSION=1.44 ./mvnw -Dcheckstyle.skip -Dsurefire.excluded.groups= -Dapi.version=1.44 test -Dtest=ActivityMapRepositoryIT`.
+  Docker Desktop is often not running. Ask the user to start it rather than planning on it.
+
+This directory is a git repo, and pushing `main` deploys (CI, then `deploy-oracle.yml`). Commit
+and push only when asked. `fcm.json` is the Firebase service-account key: gitignored, never
+commit it.
+
 Manual checks, outside the Maven build:
 
 - `java VerifyRls.java` connects to a migrated database as the restricted `linkup_app` role,
@@ -37,8 +50,14 @@ Manual checks, outside the Maven build:
 ## Modules (Spring Modulith)
 
 There's one top-level package per module under `ge.kcamp.linkup`: `identity`, `social`,
-`activity`, `feed`, `notification`. Two tests guard the boundaries, and both must stay
-green when moving code:
+`activity`, `feed`, `notification`, plus two that nothing depends on:
+
+- `people`: how the caller sees people (someone else's profile, their own stats, catch-up). It
+  reads from `identity`, `social` and `activity`, which may not depend on each other that way.
+- `moderation`: reports about a user or a plan (V44). It depends on neither `identity` nor
+  `activity`.
+
+Two tests guard the boundaries, and both must stay green when moving code:
 
 - `ModulithVerificationTests` fails on cycles and illegal cross-module access.
 - `ModuleBoundaryArchTests` (ArchUnit) enforces that `feed` and `notification` are leaf
@@ -104,6 +123,25 @@ cancellation. The host can't be a maybe.
 - `GET /me/catch-up` (`people.CatchUpService`) is computed fresh from `ActivityHistoryService`: friends
   with a plan in common in the last 365 days, none in the last 28, none muted, none in an unfinished
   plan with the caller. Closest friends first. Nothing is stored.
+
+## Terms consent and reports
+
+- **Terms/Privacy (16+).** `LegalDocuments.CURRENT_VERSION` must equal `LegalDocuments.version`
+  in `../linkup_app/lib/core/legal/legal_documents.dart`. Bump both whenever
+  `src/main/resources/legal/{terms,privacy}.html` changes in substance. The client sends the
+  version it showed, and any other version is refused with 428 `TERMS_REQUIRED`. That covers
+  register, a Google or Apple sign-in that would create an account, and `PUT /users/me/terms`.
+  Agreement is stored on `users.terms_version`/`terms_accepted_at` (V42).
+- **Sign in with Apple** (`POST /auth/apple`, V45, iOS only) mirrors Google and stores no email.
+  `AccountDeletionService` revokes the Apple refresh token after the delete commits; that needs
+  `LINKUP_APPLE_TEAM_ID`/`KEY_ID`/`PRIVATE_KEY`, and without them it only logs.
+- `LegalController` serves `GET /legal/terms` and `/legal/privacy` publicly, filled in from
+  `LINKUP_LEGAL_OPERATOR_NAME`/`LINKUP_LEGAL_CONTACT_EMAIL`. These must be set on the VM before
+  the app is published. The texts are drafts awaiting legal review.
+- **Reports** (`moderation`, `POST /reports`, V44): one per reporter per target
+  (`ON CONFLICT DO NOTHING`). The app role may only INSERT and SELECT its own rows. The operator
+  reads and resolves them as the owner. The table has **no foreign keys on purpose**: a report is
+  evidence and must outlive both accounts, so account deletion (V33) never touches it.
 
 ## Events
 
