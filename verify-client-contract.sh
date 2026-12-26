@@ -30,6 +30,12 @@ AUTHA="Authorization: Bearer $TA"; AUTHB="Authorization: Bearer $TB"
 
 LOGIN=$(curl -s -X POST "$API/auth/login" -H "$JSON" -d "{\"username\":\"$A\",\"password\":\"password123\"}")
 has "POST /auth/login returns a token" "$LOGIN" '"token"'
+# Sign in with Apple (iOS): a real identity token can't be minted here, so this checks the
+# route exists, takes the body apple_auth_service.dart sends, and refuses an unsigned token
+# as a credential failure (401 INVALID_CREDENTIALS), not a 404 or 400.
+APPLE=$(curl -s -X POST "$API/auth/apple" -H "$JSON" -d '{"identityToken":"not-a-jwt","nonce":"raw-nonce","authorizationCode":"code","termsVersion":"2026-10-13","displayName":"Nino"}')
+has "POST /auth/apple refuses a token Apple didn't sign" "$APPLE" '"code":"INVALID_CREDENTIALS"'
+check "POST /auth/apple without a nonce is a 400" 400 "$(code -X POST "$API/auth/apple" -H "$JSON" -d '{"identityToken":"not-a-jwt"}')"
 ME=$(curl -s -H "$AUTHA" "$API/users/me")
 has "GET /users/me carries userId" "$ME" '"userId"'
 has "GET /users/me carries username" "$ME" "$A"

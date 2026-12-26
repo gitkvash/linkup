@@ -72,6 +72,13 @@ public class IdentityExceptionHandler {
         return ApiError.of(HttpStatus.UNAUTHORIZED, ex.getMessage(), ApiError.INVALID_CREDENTIALS);
     }
 
+    /** The Apple twin of the handler above, for the same reasons. */
+    @ExceptionHandler(AppleAuthenticationFailedException.class)
+    public ResponseEntity<Map<String, Object>> handleAppleAuthenticationFailed(
+            AppleAuthenticationFailedException ex) {
+        return ApiError.of(HttpStatus.UNAUTHORIZED, ex.getMessage(), ApiError.INVALID_CREDENTIALS);
+    }
+
     /**
      * Plain 401, no {@code INVALID_CREDENTIALS}: nothing was typed wrong, so the client
      * should sign out rather than show a password error.
